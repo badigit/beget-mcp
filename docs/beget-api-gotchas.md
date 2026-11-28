@@ -3,6 +3,21 @@
 Поведение, которое нельзя вывести из документации и которое уже стоило потерянных
 DNS-записей. Всё ниже проверено живыми вызовами на боевом аккаунте.
 
+## API переехал с api.beget.com на cp.beget.com + cookie-челлендж
+
+28.11.2026: `api.beget.com` на любой запрос (GET и POST, любой путь) отвечает
+301 `Location: <тот же URL>` — бесконечный редирект на самого себя, requests
+умирает на «Exceeded 30 redirects». Рабочий endpoint — `https://cp.beget.com/api`
+(те же пути `/api/{section}/{method}`), но перед ним стоит anti-bot страница:
+
+```html
+<script>document.cookie='beget=begetok'+'; expires=...'; location.reload();</script>
+```
+
+`BegetClient._post()` парсит `document.cookie` из этого HTML, кладёт cookie в
+session и повторяет POST (максимум 3 попытки, затем `CHALLENGE_LOOP`). Базу можно
+переопределить `BEGET_API_BASE`, если Beget переедет ещё раз.
+
 ## Ошибка метода приезжает в success-конверте
 
 `api.beget.com` отвечает HTTP 200 и `{"status": "success", "answer": {...}}`, а
