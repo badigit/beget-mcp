@@ -2,6 +2,7 @@
 
 import json
 import logging
+import re
 
 import requests
 
@@ -37,11 +38,35 @@ class BegetClient:
     access logs / proxy logs. Log lines here redact ``passwd``.
     """
 
-    API_BASE = "https://api.beget.com/api"
-
     def __init__(self, config: BegetConfig) -> None:
         self._cfg = config
         self._http = requests.Session()
+
+    def _post(self, endpoint: str, data: dict) -> requests.Response:
+        """POST, проходящий anti-bot cookie-челлендж cp.beget.com.
+
+        Перед API стоит страница, которая ставит cookie через
+        ``document.cookie='name=value'`` и делает reload. Парсим имя/значение
+        из JS, кладём в session и повторяем POST — живой JSON приходит со
+        второй попытки.
+        """
+        for _ in range(3):
+            resp = self._http.post(
+                endpoint,
+                params={"output_format": "json"},
+                data=data,
+                timeout=self._cfg.timeout,
+            )
+            cookie = _challenge_cookie(resp)
+            if cookie is None:
+                return resp
+            name, value = cookie
+            self._http.cookies.set(name, value)
+            log.debug("anti-bot challenge: set cookie %r, retrying", name)
+        raise BegetAPIError(
+            "Beget anti-bot challenge did not clear after 3 attempts",
+            code="CHALLENGE_LOOP",
+        )
 
     def call(self, section: str, method: str, params: dict | None = None) -> dict:
         """Execute an API method and return the parsed answer.
@@ -51,7 +76,7 @@ class BegetClient:
             BegetAPIError: any other API-level failure.
             requests.HTTPError: transport-level failure.
         """
-        endpoint = f"{self.API_BASE}/{section}/{method}"
+        endpoint = f"{self._cfg.api_base}/{section}/{method}"
 
         data: dict = {
             "login": self._cfg.login,
@@ -63,12 +88,7 @@ class BegetClient:
 
         log.debug("%s/%s params=%s", section, method, params)
 
-        resp = self._http.post(
-            endpoint,
-            params={"output_format": "json"},
-            data=data,
-            timeout=self._cfg.timeout,
-        )
+        resp = self._post(endpoint, data)
         resp.raise_for_status()
 
         body: dict = resp.json()
@@ -109,3 +129,19 @@ class BegetClient:
             code=err_code,
             details=body,
         )
+
+
+_CHALLENGE_RE = re.compile(r"document\.cookie\s*=\s*'([^']+)'")
+
+
+def _challenge_cookie(resp: requests.Response) -> "tuple[str, str] | None":
+    """Вернуть (name, value), если ответ — JS cookie-челлендж, иначе None."""
+    if "json" in resp.headers.get("Content-Type", ""):
+        return None
+    m = _CHALLENGE_RE.search(resp.text)
+    if not m:
+        return None
+    name, _, value = m.group(1).partition("=")
+    if not name or not _:
+        return None
+    return name, value
