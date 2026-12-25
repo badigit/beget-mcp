@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Smoke-тест: вызывает все read-only методы Beget API и проверяет что они отвечают.
+"""Smoke-тест: проверяет методы чтения Beget API на живом аккаунте.
 
 Требует BEGET_API_LOGIN и BEGET_API_PASSWORD в окружении.
 Не изменяет данные — только чтение.
@@ -55,7 +55,7 @@ def main() -> None:
         skipped += 1
         print(f"  SKIP  {name} — {reason}")
 
-    def call(name: str, section: str, method: str, params: dict | None = None) -> object:
+    def call(name: str, section: str, method: str, params: dict | None = None) -> dict | None:
         try:
             r = client.call(section, method, params)
             ok(name, r)
@@ -78,16 +78,26 @@ def main() -> None:
 
     # --- user ---
     print("\n[user]")
-    account = call("account_info", "user", "getAccountInfo")
+    call("account_info", "user", "getAccountInfo")
 
     # --- site ---
     print("\n[site]")
     sites_resp = call("site_list", "site", "getList")
     site_id = None
+    linked_fqdn = None
     if sites_resp:
         sites = sites_resp.get("result", sites_resp)
         if isinstance(sites, list) and sites:
             site_id = sites[0]["id"]
+            linked_fqdn = next(
+                (
+                    domain["fqdn"]
+                    for site in sites
+                    for domain in site.get("domains", [])
+                    if domain.get("fqdn")
+                ),
+                None,
+            )
 
     if site_id:
         call("site_is_frozen", "site", "isSiteFrozen", {"site_id": site_id})
@@ -108,10 +118,14 @@ def main() -> None:
 
     if fqdn:
         call("domain_php_version", "domain", "getPhpVersion", {"full_fqdn": fqdn})
-        call("domain_get_directives", "domain", "getDirectives", {"full_fqdn": fqdn})
     else:
         skip("domain_php_version", "нет доменов")
-        skip("domain_get_directives", "нет доменов")
+
+    # Beget требует, чтобы домен для getDirectives был привязан к сайту.
+    if linked_fqdn:
+        call("domain_get_directives", "domain", "getDirectives", {"full_fqdn": linked_fqdn})
+    else:
+        skip("domain_get_directives", "нет доменов, привязанных к сайтам")
 
     # --- mysql ---
     print("\n[mysql]")
@@ -135,24 +149,21 @@ def main() -> None:
 
     # --- backup ---
     print("\n[backup]")
-    backups_resp = call("backup_files_list", "backup", "getFileBackupList")
-    call("backup_mysql_list", "backup", "getMysqlBackupList")
+    file_backups = call("backup_files_list", "backup", "getFileBackupList")
+    mysql_backups = call("backup_mysql_list", "backup", "getMysqlBackupList")
     call("backup_log", "backup", "getLog")
-    call("backup_file_list_current", "backup", "getFileList")
+    call("backup_file_list_current", "backup", "getFileList", {"path": "/"})
     call("backup_mysql_db_list_current", "backup", "getMysqlList")
 
-    backup_id = None
-    if backups_resp:
-        backups = backups_resp.get("result", backups_resp)
+    for name, method, response, params in (
+        ("backup_file_list_by_id", "getFileList", file_backups, {"path": "/"}),
+        ("backup_mysql_db_list_by_id", "getMysqlList", mysql_backups, {}),
+    ):
+        backups = response.get("result", response) if response else None
         if isinstance(backups, list) and backups:
-            backup_id = backups[0]["backup_id"]
-
-    if backup_id:
-        call("backup_file_list_by_id", "backup", "getFileList", {"backup_id": backup_id})
-        call("backup_mysql_db_list_by_id", "backup", "getMysqlList", {"backup_id": backup_id})
-    else:
-        skip("backup_file_list_by_id", "нет бэкапов")
-        skip("backup_mysql_db_list_by_id", "нет бэкапов")
+            call(name, "backup", method, {**params, "backup_id": backups[0]["backup_id"]})
+        else:
+            skip(name, "нет бэкапов")
 
     # --- mail ---
     print("\n[mail]")
